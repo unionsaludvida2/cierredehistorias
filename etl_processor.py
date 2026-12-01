@@ -2265,9 +2265,12 @@ class ETLProcessor:
         # --- CIERRE FORZADO DE HISTORIAS (REGLAS DE NEGOCIO) ---
         # 1. Cierre forzado por retiro de profesional: toda historia pendiente (En progreso, Confirmada, Pendiente, Asistida)
         #    de profesionales con estado Inactivo, sin importar el estado de auditoría.
-        # 2. Cierre forzado por no atención: toda historia AUDITADA con estado final post-auditoría "Pendiente"
-        #    (NO aplica para "Confirmada" ni "En progreso") con más de 3 meses de antigüedad respecto a fecha de cita.
-        cutoff_3m = pd.Timestamp.now().normalize() - pd.DateOffset(months=3)
+        # 2. Cierre forzado automático:
+        #    a) Toda historia AUDITADA con estado final post-auditoría "Pendiente"
+        #       (NO aplica para "Confirmada" ni "En progreso") con 2 o más meses de antigüedad respecto a fecha de cita.
+        #    b) Toda historia con estado "Asistida sin atención" con 2 o más meses de antigüedad respecto a la fecha
+        #       de atención, sin importar si ha tenido o no auditoría.
+        cutoff_2m = pd.Timestamp.now().normalize() - pd.DateOffset(months=2)
         dff_forzado = pd.DataFrame(columns=dff.columns)
 
         if not dff.empty:
@@ -2282,15 +2285,22 @@ class ETLProcessor:
                 if est_med != "Activo":
                     return "Cierre forzado por retiro de profesional"
 
-                fb = _find_fb_row(row)
-                if fb:
-                    st_fb = str(fb.get('estado', '')).strip()
-                    is_aud = bool(st_fb and st_fb not in ('Sin Auditar', 'Sin Gestión'))
-                    st_phc = str(row.get('ESTADO PHC', '')).strip().lower()
-                    if is_aud and st_phc == 'pendiente':
-                        f_dt = pd.to_datetime(row.get('FECHA DE ATENCION'), errors='coerce')
-                        if pd.notna(f_dt) and f_dt < cutoff_3m:
-                            return "Cierre forzado por no atención"
+                st_phc = str(row.get('ESTADO PHC', '')).strip().lower()
+                f_dt = pd.to_datetime(row.get('FECHA DE ATENCION'), errors='coerce')
+                is_2m_old = bool(pd.notna(f_dt) and f_dt.normalize() <= cutoff_2m)
+
+                if is_2m_old:
+                    # Caso 2b: Asistida sin atención con >= 2 meses, con o sin auditoría
+                    if st_phc in ('asistida sin atención', 'asistida sin atencion'):
+                        return "Cierre forzado automático"
+
+                    # Caso 2a: Auditada con estado final post-auditoría "Pendiente" y >= 2 meses
+                    fb = _find_fb_row(row)
+                    if fb:
+                        st_fb = str(fb.get('estado', '')).strip()
+                        is_aud = bool(st_fb and st_fb not in ('Sin Auditar', 'Sin Gestión'))
+                        if is_aud and st_phc == 'pendiente':
+                            return "Cierre forzado automático"
                 return ""
 
             dff['_cierre_forzado'] = dff.apply(_classify_cierre_forzado, axis=1)
@@ -2666,7 +2676,7 @@ class ETLProcessor:
         # Compilar lista compacta y resumen de historias con Cierre Forzado para gráfico del Dashboard
         cierres_forzados_items = []
         cf_retiro_cnt = 0
-        cf_no_atencion_cnt = 0
+        cf_auto_cnt = 0
         cf_aud_cnt = 0
         cf_sin_aud_cnt = 0
         if not dff_forzado.empty:
@@ -2680,8 +2690,8 @@ class ETLProcessor:
                 is_aud_cf = bool(st_fb_val and st_fb_val not in ('Sin Auditar', 'Sin Gestión'))
                 if est_cierre == "Cierre forzado por retiro de profesional":
                     cf_retiro_cnt += 1
-                elif est_cierre == "Cierre forzado por no atención":
-                    cf_no_atencion_cnt += 1
+                elif est_cierre == "Cierre forzado automático":
+                    cf_auto_cnt += 1
                 if is_aud_cf:
                     cf_aud_cnt += 1
                 else:
@@ -2709,7 +2719,7 @@ class ETLProcessor:
         cierres_forzados_summary = {
             "total_forzados": len(cierres_forzados_items),
             "por_retiro_profesional": cf_retiro_cnt,
-            "por_no_atencion": cf_no_atencion_cnt,
+            "por_automatico": cf_auto_cnt,
             "forzados_auditados": cf_aud_cnt,
             "forzados_sin_auditar": cf_sin_aud_cnt,
             "pendientes_activos": len(detalle_pendientes)

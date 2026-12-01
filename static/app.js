@@ -78,8 +78,8 @@ if (!isLocalhost) {
 }
 
 // --- CONTROL DE VERSIÓN Y FORZADO DE ACTUALIZACIÓN ---
-const APP_SEMVER = "1.02.037";
-const APP_CURRENT_VERSION = "20261201_V01_1.02.037";
+const APP_SEMVER = "1.02.038";
+const APP_CURRENT_VERSION = "20261201_V01_1.02.038";
 const SYSTEM_VERSION = APP_CURRENT_VERSION;
 
 if (typeof Chart !== "undefined") {
@@ -831,7 +831,7 @@ function initAppWorker() {
   }
 
   try {
-    appWorker = new Worker("./static/worker.js?v=20261201_V01_1.02.037");
+    appWorker = new Worker("./static/worker.js?v=20261201_V01_1.02.038");
 
     appWorker.onmessage = function (e) {
       const msg = e.data;
@@ -1682,16 +1682,18 @@ function isConfirmedPendingAudit(it) {
 // REGLAS DE NEGOCIO: CIERRE FORZADO DE HISTORIAS
 // 1. Cierre forzado por retiro de profesional: toda historia pendiente (En progreso,
 //    Confirmada, Pendiente, Asistida) de un profesional Inactivo, sin importar auditoría.
-// 2. Cierre forzado por no atención: toda historia AUDITADA con estado final "Pendiente"
-//    post-auditoría (NO aplica para "Confirmada" ni "En progreso") con más de 3 meses
-//    de antigüedad respecto a la fecha de cita (NO la fecha de auditoría).
+// 2. Cierre forzado automático:
+//    a) Toda historia AUDITADA con estado final "Pendiente" post-auditoría (NO aplica para
+//       "Confirmada" ni "En progreso") con 2 o más meses de antigüedad respecto a fecha de cita.
+//    b) Toda historia con estado "Asistida sin atención" con 2 o más meses de antigüedad
+//       respecto a la fecha de atención, sin importar si ha tenido o no auditoría.
 // =========================================================================
-function getCutoffDate3MonthsAgo() {
+function getCutoffDate2MonthsAgo() {
   const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth() - 3, now.getDate(), 0, 0, 0, 0);
+  return new Date(now.getFullYear(), now.getMonth() - 2, now.getDate(), 0, 0, 0, 0);
 }
 
-function isFechaCitaMayorA3Meses(fechaStr) {
+function isFechaCitaMayorOIgualA2Meses(fechaStr) {
   if (!fechaStr) return false;
   const iso = parseIsoDate(fechaStr);
   if (!iso || iso.length < 10) return false;
@@ -1702,8 +1704,8 @@ function isFechaCitaMayorA3Meses(fechaStr) {
   const d = parseInt(parts[2], 10);
   if (isNaN(y) || isNaN(m) || isNaN(d)) return false;
   const citaDate = new Date(y, m - 1, d, 0, 0, 0, 0);
-  const cutoff = getCutoffDate3MonthsAgo();
-  return citaDate < cutoff;
+  const cutoff = getCutoffDate2MonthsAgo();
+  return citaDate <= cutoff;
 }
 
 function getCierreForzadoEstado(item, actMap) {
@@ -1719,14 +1721,19 @@ function getCierreForzadoEstado(item, actMap) {
     return "Cierre forzado por retiro de profesional";
   }
 
-  // Regla 2: Historia AUDITADA con estado final "Pendiente" post-auditoría y fecha de cita > 3 meses
-  const stFb = String(item.estado_fb || "").trim();
-  const isAud = Boolean(stFb && stFb !== "Sin Auditar" && stFb !== "Sin Gestión");
-  const stPhc = String(item.estado_phc || "").trim().toLowerCase();
-  if (isAud && stPhc === "pendiente") {
-    const fCita = item.fecha || item.fecha_cita || "";
-    if (isFechaCitaMayorA3Meses(fCita)) {
-      return "Cierre forzado por no atención";
+  // Regla 2: Cierre forzado automático (>= 2 meses desde fecha de atención)
+  const fCita = item.fecha || item.fecha_cita || "";
+  if (isFechaCitaMayorOIgualA2Meses(fCita)) {
+    const stPhc = removeAccents(String(item.estado_phc || "").trim().toLowerCase());
+    // Caso 2b: Asistida sin atención con >= 2 meses, sin importar auditoría
+    if (stPhc === "asistida sin atencion") {
+      return "Cierre forzado automático";
+    }
+    // Caso 2a: Auditada con estado final "Pendiente" post-auditoría y >= 2 meses
+    const stFb = String(item.estado_fb || "").trim();
+    const isAud = Boolean(stFb && stFb !== "Sin Auditar" && stFb !== "Sin Gestión");
+    if (isAud && stPhc === "pendiente") {
+      return "Cierre forzado automático";
     }
   }
   return null;
@@ -3353,7 +3360,7 @@ function applyClientFiltersToData(data, filters) {
   }
 
   let cfRetiro = 0;
-  let cfNoAtencion = 0;
+  let cfAutomatico = 0;
   let cfAuditados = 0;
   let cfSinAuditar = 0;
   for (let i = 0; i < combinedCf.length; i++) {
@@ -3389,14 +3396,14 @@ function applyClientFiltersToData(data, filters) {
       if (!((quinSet.has("1ra quincena") && is1Q) || (quinSet.has("2da quincena") && !is1Q))) continue;
     }
     if (cf.estado_cierre === "Cierre forzado por retiro de profesional") cfRetiro++;
-    else if (cf.estado_cierre === "Cierre forzado por no atención") cfNoAtencion++;
+    else if (cf.estado_cierre === "Cierre forzado automático" || cf.estado_cierre === "Cierre forzado por no atención") cfAutomatico++;
     if (cf.auditada) cfAuditados++;
     else cfSinAuditar++;
   }
   const cierresForzadosSummary = {
-    total_forzados: cfRetiro + cfNoAtencion,
+    total_forzados: cfRetiro + cfAutomatico,
     por_retiro_profesional: cfRetiro,
-    por_no_atencion: cfNoAtencion,
+    por_automatico: cfAutomatico,
     forzados_auditados: cfAuditados,
     forzados_sin_auditar: cfSinAuditar,
     pendientes_activos: items.length
@@ -9882,15 +9889,15 @@ function renderChartCierreForzado(data, totalReportadosSql) {
   const cf = (data && data.cierres_forzados_summary) || {
     total_forzados: 0,
     por_retiro_profesional: 0,
-    por_no_atencion: 0,
+    por_automatico: 0,
     forzados_auditados: 0,
     forzados_sin_auditar: 0,
     pendientes_activos: (data && Array.isArray(data.detalle_pendientes)) ? data.detalle_pendientes.length : 0
   };
 
   const porRetiro = Number(cf.por_retiro_profesional || 0);
-  const porNoAtencion = Number(cf.por_no_atencion || 0);
-  const totalForzados = porRetiro + porNoAtencion;
+  const porAutomatico = Number(cf.por_automatico !== undefined ? cf.por_automatico : (cf.por_no_atencion || 0));
+  const totalForzados = porRetiro + porAutomatico;
   const forzadosSinAuditar = Number(cf.forzados_sin_auditar || 0);
 
   // Universo total de historias en seguimiento = historias reportadas activas/auditadas + cierres forzados sin auditar
@@ -9909,10 +9916,10 @@ function renderChartCierreForzado(data, totalReportadosSql) {
   }
   const elUniv = document.getElementById("lblCfUniverso");
   const elRet = document.getElementById("lblCfRetiro");
-  const elNoAt = document.getElementById("lblCfNoAtencion");
+  const elAuto = document.getElementById("lblCfAutomatico") || document.getElementById("lblCfNoAtencion");
   if (elUniv) elUniv.textContent = universo.toLocaleString("es-CO");
   if (elRet) elRet.textContent = porRetiro.toLocaleString("es-CO");
-  if (elNoAt) elNoAt.textContent = porNoAtencion.toLocaleString("es-CO");
+  if (elAuto) elAuto.textContent = porAutomatico.toLocaleString("es-CO");
 
   if (universo === 0) {
     chartCierreForzadoInst = new Chart(ctx, {
@@ -9930,8 +9937,8 @@ function renderChartCierreForzado(data, totalReportadosSql) {
   if (porRetiro > 0) {
     slices.push({ label: 'Cierre forzado por retiro de profesional', value: porRetiro, color: '#7c3aed', hover: '#6d28d9' });
   }
-  if (porNoAtencion > 0) {
-    slices.push({ label: 'Cierre forzado por no atención', value: porNoAtencion, color: '#ea580c', hover: '#c2410c' });
+  if (porAutomatico > 0) {
+    slices.push({ label: 'Cierre forzado automático', value: porAutomatico, color: '#ea580c', hover: '#c2410c' });
   }
   slices.push({ label: 'Universo en seguimiento / Resueltas', value: restoUniverso, color: '#0ea5e9', hover: '#0284c7' });
 

@@ -40,7 +40,9 @@ El sistema opera bajo lineamientos orientados a la oportunidad, calidad y comple
    - Para historias clínicas que han sido auditadas en múltiples ocasiones (re-auditorías de seguimiento), el sistema aplica siempre el estado de la **auditoría más reciente** tanto para la clasificación de pendientes activos como para los indicadores de avance por sede y programa.
 9. **Política de Cierre Forzado de Historias Clínicas**:
    - Con el fin de depurar el volumen operativo de pendientes no gestionables, el sistema aplica dos reglas de cierre forzado que retiran automáticamente las historias de las tablas de seguimiento y de los indicadores de pendientes activos, conservando su trazabilidad en un gráfico tipo torta dedicado (**CIERRE FORZADO DE HISTORIAS**) en la primera fila del Dashboard de Análisis (tercera columna, junto a *GESTIÓN POR AUDITOR*):
-     - **`Cierre forzado por no atención`**: Aplica exclusivamente a historias **AUDITADAS** con estado final post-auditoría **`Pendiente`** cuya **fecha de cita** (no fecha de auditoría) supere los **3 meses de antigüedad**. *No aplica* para citas en estado `Confirmada` ni `En progreso`.
+     - **`Cierre forzado automático`**: Aplica a historias con **2 o más meses de antigüedad** respecto a la **fecha de cita/atención** (no fecha de auditoría) en cualquiera de estos dos casos:
+       1. Historias **AUDITADAS** con estado final post-auditoría **`Pendiente`** (*no aplica* para citas en estado `Confirmada` ni `En progreso`).
+       2. Historias con estado **`Asistida sin atención`**, sin importar que hayan o no hayan tenido auditoría.
      - **`Cierre forzado por retiro de profesional`**: Aplica a **toda historia pendiente** (`En progreso`, `Confirmada`, `Asistida sin atención` o `Pendiente`) perteneciente a profesionales con estado **`Inactivo`** en `tbl_usuarios`, sin importar su estado de auditoría.
 
 ---
