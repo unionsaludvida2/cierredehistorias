@@ -2199,57 +2199,164 @@ class ETLProcessor:
             if not dff.empty:
                 dff['ESTADO PHC'] = dff.apply(_resolve_audited_phc, axis=1)
 
+        # Functor auxiliar de normalización NomPropio (Title Case)
+        def to_nom_propio(text):
+            if not text or not isinstance(text, str):
+                return ""
+            return " ".join(w.capitalize() for w in text.strip().split())
 
-        # --- APLICACIÓN DE FILTROS A DFF ---
+        # Cargar TODOS los usuarios desde tbl_usuarios para determinar estado Activo/Inactivo y auditores
+        pend_full_raw = cache_pack.get("pendientes", pd.DataFrame())
+        usuarios_df = cache_pack.get("usuarios", pd.DataFrame())
+        if (usuarios_df is None or usuarios_df.empty or len(usuarios_df) < 1000) and os.path.exists("tbl_usuarios_all.pkl"):
+            try:
+                usuarios_df = pd.read_pickle("tbl_usuarios_all.pkl")
+            except Exception:
+                pass
+
+        user_cedula_map = {}
+        user_activo_map = {}
+        all_active_users_map = {}
+
+        if isinstance(usuarios_df, pd.DataFrame) and not usuarios_df.empty:
+            p_col = 'Profesional2' if 'Profesional2' in usuarios_df.columns else ('NOMBRE PROFESIONAL' if 'NOMBRE PROFESIONAL' in usuarios_df.columns else 'Profesional')
+            c_col = 'Cedula' if 'Cedula' in usuarios_df.columns else ('identificacion' if 'identificacion' in usuarios_df.columns else None)
+
+            if p_col:
+                for _, r in usuarios_df.iterrows():
+                    raw_name = str(r[p_col]).strip()
+                    if raw_name and raw_name != 'nan':
+                        norm_name = to_nom_propio(raw_name)
+                        low_key = norm_name.lower()
+                        is_active = str(r.get('activo', 'SI')).upper().strip() in ('SI', '1', 'TRUE', 'S')
+                        act_label = "Activo" if is_active else "Inactivo"
+                        user_activo_map[norm_name] = act_label
+                        user_activo_map[raw_name] = act_label
+                        user_activo_map[raw_name.upper()] = act_label
+                        user_activo_map[apply_fn_limpieza(raw_name).strip()] = act_label
+                        if is_active and low_key not in all_active_users_map:
+                            all_active_users_map[low_key] = norm_name
+                        if c_col and pd.notna(r.get(c_col)):
+                            ced = str(r[c_col]).split('.')[0].strip()
+                            if ced and ced != 'nan':
+                                user_cedula_map[norm_name] = ced
+                                user_activo_map[ced] = act_label
+                                user_cedula_map[raw_name] = ced
+                                user_cedula_map[raw_name.upper()] = ced
+                                user_cedula_map[apply_fn_limpieza(raw_name).strip()] = ced
+                                if 'Profesional' in usuarios_df.columns and pd.notna(r.get('Profesional')):
+                                    prof_raw = str(r['Profesional']).strip()
+                                    user_cedula_map[prof_raw] = ced
+                                    user_cedula_map[to_nom_propio(prof_raw)] = ced
+                                    user_cedula_map[apply_fn_limpieza(prof_raw).strip()] = ced
+
+        # Complementar user_cedula_map con médicos presentes en las citas pendientes que no estén en tbl_usuarios
+        if not pend_full_raw.empty and 'Cedula' in pend_full_raw.columns and 'NOMBRE PROFESIONAL' in pend_full_raw.columns:
+            for p_n, p_c in zip(pend_full_raw['NOMBRE PROFESIONAL'], pend_full_raw['Cedula'].astype(str)):
+                pn_str = str(p_n).strip() if p_n else ""
+                pc_str = str(p_c).split('.')[0].strip() if p_c and str(p_c) != 'nan' else ""
+                if pn_str and pc_str:
+                    if pn_str not in user_cedula_map:
+                        user_cedula_map[pn_str] = pc_str
+                    norm_p = to_nom_propio(pn_str)
+                    if norm_p not in user_cedula_map:
+                        user_cedula_map[norm_p] = pc_str
+
+        # --- CIERRE FORZADO DE HISTORIAS (REGLAS DE NEGOCIO) ---
+        # 1. Cierre forzado por retiro de profesional: toda historia pendiente (En progreso, Confirmada, Pendiente, Asistida)
+        #    de profesionales con estado Inactivo, sin importar el estado de auditoría.
+        # 2. Cierre forzado por no atención: toda historia AUDITADA con estado final post-auditoría "Pendiente"
+        #    (NO aplica para "Confirmada" ni "En progreso") con más de 3 meses de antigüedad respecto a fecha de cita.
+        cutoff_3m = pd.Timestamp.now().normalize() - pd.DateOffset(months=3)
+        dff_forzado = pd.DataFrame(columns=dff.columns)
+
+        if not dff.empty:
+            dff = dff.copy()
+            def _classify_cierre_forzado(row):
+                ced = str(row.get('Cedula', '')).split('.')[0].strip() if ('Cedula' in row and pd.notna(row.get('Cedula')) and str(row.get('Cedula')) != 'nan') else ''
+                prof = str(row.get('NOMBRE PROFESIONAL', '')).strip() if pd.notna(row.get('NOMBRE PROFESIONAL')) else ''
+                est_med = user_activo_map.get(ced) or user_activo_map.get(prof) or user_activo_map.get(to_nom_propio(prof))
+                if est_med is None:
+                    act_raw = str(row.get('activo', '')).upper().strip()
+                    est_med = "Activo" if act_raw in ('SI', '1', 'TRUE', 'S') else "Inactivo"
+                if est_med != "Activo":
+                    return "Cierre forzado por retiro de profesional"
+
+                fb = _find_fb_row(row)
+                if fb:
+                    st_fb = str(fb.get('estado', '')).strip()
+                    is_aud = bool(st_fb and st_fb not in ('Sin Auditar', 'Sin Gestión'))
+                    st_phc = str(row.get('ESTADO PHC', '')).strip().lower()
+                    if is_aud and st_phc == 'pendiente':
+                        f_dt = pd.to_datetime(row.get('FECHA DE ATENCION'), errors='coerce')
+                        if pd.notna(f_dt) and f_dt < cutoff_3m:
+                            return "Cierre forzado por no atención"
+                return ""
+
+            dff['_cierre_forzado'] = dff.apply(_classify_cierre_forzado, axis=1)
+            mask_forzado = dff['_cierre_forzado'] != ''
+            dff_forzado = dff[mask_forzado].copy()
+            dff = dff[~mask_forzado].copy()
+
+        # Mantener referencia de pendientes activos (sin cierres forzados ni resueltas) para dropdowns
+        pend_full = dff.copy()
+
+        # --- APLICACIÓN DE FILTROS A DFF Y DFF_FORZADO ---
+        max_date_global = None
+        if not pend_full_raw.empty and 'FECHA DE ATENCION' in pend_full_raw.columns:
+            max_date_global = pend_full_raw['FECHA DE ATENCION'].max()
+        elif not dff.empty and 'FECHA DE ATENCION' in dff.columns:
+            max_date_global = dff['FECHA DE ATENCION'].max()
+
+        def _apply_common_filters(df_target, flt):
+            if not flt or df_target.empty:
+                return df_target
+            p_val = flt.get("periodo", "ultimo_mes")
+            if p_val in ("ultimo_mes", "fechas_previas") and max_date_global is not None and pd.notna(max_date_global):
+                if max_date_global.month == 1:
+                    first_of_window = max_date_global.replace(year=max_date_global.year - 1, month=12, day=1)
+                else:
+                    first_of_window = max_date_global.replace(month=max_date_global.month - 1, day=1)
+                if p_val == "ultimo_mes":
+                    df_target = df_target[df_target['FECHA DE ATENCION'] >= first_of_window]
+                else:
+                    df_target = df_target[df_target['FECHA DE ATENCION'] < first_of_window]
+
+            if flt.get("ano") and not df_target.empty:
+                df_target = df_target[df_target['Año'].astype(str) == str(flt["ano"])]
+            if flt.get("mes") and not df_target.empty:
+                df_target = df_target[df_target['Nombre del mes'].str.lower() == str(flt["mes"]).lower()]
+            if flt.get("dia") and not df_target.empty:
+                df_target = df_target[df_target['Día'] == int(flt["dia"])]
+            if flt.get("quincena") and not df_target.empty:
+                df_target = df_target[df_target['Quincena'] == flt["quincena"]]
+            if flt.get("sede") and not df_target.empty:
+                df_target = df_target[df_target['NOMBRE IPS'] == flt["sede"]]
+            if flt.get("programa") and not df_target.empty:
+                df_target = df_target[df_target['PROGRAMA'] == flt["programa"]]
+            if flt.get("profesional") and not df_target.empty:
+                df_target = df_target[df_target['NOMBRE PROFESIONAL'] == flt["profesional"]]
+            if flt.get("cencos_medico") and not df_target.empty:
+                cm_val = flt["cencos_medico"]
+                col_c = 'cencos_medico' if 'cencos_medico' in df_target.columns else 'desccencos'
+                if col_c in df_target.columns:
+                    if isinstance(cm_val, list) and cm_val:
+                        df_target = df_target[df_target[col_c].isin(cm_val)]
+                    elif isinstance(cm_val, str) and cm_val and cm_val.lower() != 'todos':
+                        df_target = df_target[df_target[col_c] == cm_val]
+            if flt.get("estado_phc") and not df_target.empty:
+                e_val = flt["estado_phc"]
+                if isinstance(e_val, list) and e_val:
+                    df_target = df_target[df_target['ESTADO PHC'].isin(e_val)]
+                elif isinstance(e_val, str) and e_val:
+                    df_target = df_target[df_target['ESTADO PHC'] == e_val]
+            return df_target
 
         if filters:
-            p_val = filters.get("periodo", "ultimo_mes")
-            if p_val == "ultimo_mes" and not dff.empty:
-                max_date = dff['FECHA DE ATENCION'].max()
-                if max_date.month == 1:
-                    first_of_window = max_date.replace(year=max_date.year - 1, month=12, day=1)
-                else:
-                    first_of_window = max_date.replace(month=max_date.month - 1, day=1)
-                dff = dff[dff['FECHA DE ATENCION'] >= first_of_window]
-            elif p_val == "fechas_previas" and not dff.empty:
-                max_date = dff['FECHA DE ATENCION'].max()
-                if max_date.month == 1:
-                    first_of_window = max_date.replace(year=max_date.year - 1, month=12, day=1)
-                else:
-                    first_of_window = max_date.replace(month=max_date.month - 1, day=1)
-                dff = dff[dff['FECHA DE ATENCION'] < first_of_window]
-
-            if filters.get("ano") and not dff.empty:
-                dff = dff[dff['Año'].astype(str) == str(filters["ano"])]
-            if filters.get("mes") and not dff.empty:
-                dff = dff[dff['Nombre del mes'].str.lower() == str(filters["mes"]).lower()]
-            if filters.get("dia") and not dff.empty:
-                dff = dff[dff['Día'] == int(filters["dia"])]
-            if filters.get("quincena") and not dff.empty:
-                dff = dff[dff['Quincena'] == filters["quincena"]]
-            if filters.get("sede") and not dff.empty:
-                dff = dff[dff['NOMBRE IPS'] == filters["sede"]]
-            if filters.get("programa") and not dff.empty:
-                dff = dff[dff['PROGRAMA'] == filters["programa"]]
-            if filters.get("profesional") and not dff.empty:
-                dff = dff[dff['NOMBRE PROFESIONAL'] == filters["profesional"]]
-            if filters.get("cencos_medico") and not dff.empty:
-                cm_val = filters["cencos_medico"]
-                col_c = 'cencos_medico' if 'cencos_medico' in dff.columns else 'desccencos'
-                if col_c in dff.columns:
-                    if isinstance(cm_val, list) and cm_val:
-                        dff = dff[dff[col_c].isin(cm_val)]
-                    elif isinstance(cm_val, str) and cm_val and cm_val.lower() != 'todos':
-                        dff = dff[dff[col_c] == cm_val]
-            if filters.get("estado_phc") and not dff.empty:
-                e_val = filters["estado_phc"]
-                if isinstance(e_val, list) and e_val:
-                    dff = dff[dff['ESTADO PHC'].isin(e_val)]
-                elif isinstance(e_val, str) and e_val:
-                    dff = dff[dff['ESTADO PHC'] == e_val]
+            dff = _apply_common_filters(dff, filters)
+            dff_forzado = _apply_common_filters(dff_forzado, filters)
 
         # CÁLCULO DE VINCULACIÓN DE DROPDOWNS DE FILTROS VINCULADOS
-        pend_full = cache_pack.get("pendientes", pd.DataFrame())
 
         def apply_except(exc_key):
             df_sub = pend_full
@@ -2257,20 +2364,14 @@ class ETLProcessor:
                 return df_sub
 
             p_v = filters.get("periodo", "ultimo_mes")
-            if exc_key != "periodo":
+            if exc_key != "periodo" and max_date_global is not None and pd.notna(max_date_global):
+                if max_date_global.month == 1:
+                    first_of_window = max_date_global.replace(year=max_date_global.year - 1, month=12, day=1)
+                else:
+                    first_of_window = max_date_global.replace(month=max_date_global.month - 1, day=1)
                 if p_v == "ultimo_mes":
-                    max_date = df_sub['FECHA DE ATENCION'].max()
-                    if max_date.month == 1:
-                        first_of_window = max_date.replace(year=max_date.year - 1, month=12, day=1)
-                    else:
-                        first_of_window = max_date.replace(month=max_date.month - 1, day=1)
                     df_sub = df_sub[df_sub['FECHA DE ATENCION'] >= first_of_window]
                 elif p_v == "fechas_previas":
-                    max_date = df_sub['FECHA DE ATENCION'].max()
-                    if max_date.month == 1:
-                        first_of_window = max_date.replace(year=max_date.year - 1, month=12, day=1)
-                    else:
-                        first_of_window = max_date.replace(month=max_date.month - 1, day=1)
                     df_sub = df_sub[df_sub['FECHA DE ATENCION'] < first_of_window]
 
             if exc_key != "ano" and filters.get("ano"):
@@ -2311,71 +2412,8 @@ class ETLProcessor:
         df_for_dias = apply_except("dia")
         df_for_anos = apply_except("ano")
 
-        # Functor auxiliar de normalización NomPropio (Title Case)
-        def to_nom_propio(text):
-            if not text or not isinstance(text, str):
-                return ""
-            return " ".join(w.capitalize() for w in text.strip().split())
-
-        # Cargar TODOS los usuarios activos desde tbl_usuarios y aplicar exclusión insensible a mayúsculas
-        pend_full = cache_pack.get("pendientes", pd.DataFrame())
+        # Profesionales con al menos una historia pendiente activa (no pueden ser auditores)
         profs_with_pending_lower = set(to_nom_propio(str(x)).lower() for x in pend_full['NOMBRE PROFESIONAL'].dropna().unique()) if not pend_full.empty else set()
-
-        usuarios_df = cache_pack.get("usuarios", pd.DataFrame())
-        if (usuarios_df is None or usuarios_df.empty or len(usuarios_df) < 1000) and os.path.exists("tbl_usuarios_all.pkl"):
-            try:
-                usuarios_df = pd.read_pickle("tbl_usuarios_all.pkl")
-            except Exception:
-                pass
-
-        user_cedula_map = {}
-        user_activo_map = {}
-        all_active_users_map = {}
-
-        if isinstance(usuarios_df, pd.DataFrame) and not usuarios_df.empty:
-            p_col = 'Profesional2' if 'Profesional2' in usuarios_df.columns else ('NOMBRE PROFESIONAL' if 'NOMBRE PROFESIONAL' in usuarios_df.columns else 'Profesional')
-            c_col = 'Cedula' if 'Cedula' in usuarios_df.columns else ('identificacion' if 'identificacion' in usuarios_df.columns else None)
-
-            if p_col:
-                for _, r in usuarios_df.iterrows():
-                    raw_name = str(r[p_col]).strip()
-                    if raw_name and raw_name != 'nan':
-                        norm_name = to_nom_propio(raw_name)
-                        low_key = norm_name.lower()
-                        # Solo usuarios activos para posibles auditores
-                        is_active = str(r.get('activo', 'SI')).upper().strip() in ('SI', '1', 'TRUE', 'S')
-                        act_label = "Activo" if is_active else "Inactivo"
-                        user_activo_map[norm_name] = act_label
-                        user_activo_map[raw_name] = act_label
-                        user_activo_map[raw_name.upper()] = act_label
-                        user_activo_map[apply_fn_limpieza(raw_name).strip()] = act_label
-                        if is_active and low_key not in all_active_users_map:
-                            all_active_users_map[low_key] = norm_name
-                        if c_col and pd.notna(r.get(c_col)):
-                            ced = str(r[c_col]).split('.')[0].strip()
-                            if ced and ced != 'nan':
-                                user_cedula_map[norm_name] = ced
-                                user_activo_map[ced] = act_label
-                                user_cedula_map[raw_name] = ced
-                                user_cedula_map[raw_name.upper()] = ced
-                                user_cedula_map[apply_fn_limpieza(raw_name).strip()] = ced
-                                if 'Profesional' in usuarios_df.columns and pd.notna(r.get('Profesional')):
-                                    prof_raw = str(r['Profesional']).strip()
-                                    user_cedula_map[prof_raw] = ced
-                                    user_cedula_map[to_nom_propio(prof_raw)] = ced
-                                    user_cedula_map[apply_fn_limpieza(prof_raw).strip()] = ced
-
-        # Complementar user_cedula_map con médicos presentes en las citas pendientes que no estén en tbl_usuarios
-        if not pend_full.empty and 'Cedula' in pend_full.columns and 'NOMBRE PROFESIONAL' in pend_full.columns:
-            for p_n, p_c in zip(pend_full['NOMBRE PROFESIONAL'], pend_full['Cedula'].astype(str)):
-                pn_str = str(p_n).strip() if p_n else ""
-                pc_str = str(p_c).split('.')[0].strip() if p_c and str(p_c) != 'nan' else ""
-                if pn_str and pc_str:
-                    if pn_str not in user_cedula_map:
-                        user_cedula_map[pn_str] = pc_str
-                    norm_p = to_nom_propio(pn_str)
-                    if norm_p not in user_cedula_map:
-                        user_cedula_map[norm_p] = pc_str
 
         # Regla de negocio: Si un empleado debe al menos una historia, NO aparecer en la lista de auditores
         auditores_dict = {}
@@ -2572,6 +2610,7 @@ class ETLProcessor:
                     "programa": row['PROGRAMA'],
                     "profesional": row['NOMBRE PROFESIONAL'],
                     "cedula_profesional": str(row['Cedula']).split('.')[0].strip() if ('Cedula' in row and pd.notna(row['Cedula']) and str(row['Cedula']) != 'nan') else "",
+                    "estado_medico": "Activo",
                     "asistida": row.get('ASISTIDA', ''),
                     "atendida": row.get('ATENDIDA EN IPSA', ''),
                     "estado_phc": clean_estado_phc(row.get('ESTADO PHC') or row.get('Estado PHC')),
@@ -2623,6 +2662,58 @@ class ETLProcessor:
                     if fb.get("fecha_gestion"): item["fecha_fb"] = fb.get("fecha_gestion")
                     if fb.get("historial"): item["historial"] = fb.get("historial")
                 detalle_pendientes.append(item)
+
+        # Compilar lista compacta y resumen de historias con Cierre Forzado para gráfico del Dashboard
+        cierres_forzados_items = []
+        cf_retiro_cnt = 0
+        cf_no_atencion_cnt = 0
+        cf_aud_cnt = 0
+        cf_sin_aud_cnt = 0
+        if not dff_forzado.empty:
+            for row in dff_forzado.to_dict(orient='records'):
+                cid = str(row.get('ID_CITA', '')).strip()
+                fb = _find_fb_row(row) or {}
+                f_date = row.get('FECHA DE ATENCION')
+                f_str = f_date.strftime('%d/%m/%Y') if hasattr(f_date, 'strftime') else str(f_date or '')
+                est_cierre = str(row.get('_cierre_forzado', '')).strip()
+                st_fb_val = str(fb.get('estado', '')).strip()
+                is_aud_cf = bool(st_fb_val and st_fb_val not in ('Sin Auditar', 'Sin Gestión'))
+                if est_cierre == "Cierre forzado por retiro de profesional":
+                    cf_retiro_cnt += 1
+                elif est_cierre == "Cierre forzado por no atención":
+                    cf_no_atencion_cnt += 1
+                if is_aud_cf:
+                    cf_aud_cnt += 1
+                else:
+                    cf_sin_aud_cnt += 1
+                cf_item = {
+                    "id_cita": cid,
+                    "fecha": f_str,
+                    "sede": row.get('NOMBRE IPS', ''),
+                    "cencos_medico": clean_cencos_medico(row.get('cencos_medico') if (pd.notna(row.get('cencos_medico')) and str(row.get('cencos_medico')).strip() not in ['', 'nan', 'None']) else row.get('desccencos')),
+                    "programa": row.get('PROGRAMA', ''),
+                    "profesional": row.get('NOMBRE PROFESIONAL', ''),
+                    "cedula_profesional": str(row['Cedula']).split('.')[0].strip() if ('Cedula' in row and pd.notna(row['Cedula']) and str(row['Cedula']) != 'nan') else "",
+                    "ano": str(row.get('Año', '')),
+                    "mes": str(row.get('Nombre del mes', '')),
+                    "dia": int(row.get('Día', 1)) if pd.notna(row.get('Día')) else 1,
+                    "quincena": str(row.get('Quincena', '')),
+                    "estado_origen": clean_estado_phc(row.get('ESTADO PHC') or row.get('Estado PHC')),
+                    "estado_cierre": est_cierre,
+                    "auditada": is_aud_cf
+                }
+                if 'ID_CITA_LEGACY' in row and pd.notna(row.get('ID_CITA_LEGACY')) and str(row.get('ID_CITA_LEGACY')).strip():
+                    cf_item["id_cita_legacy"] = str(row.get('ID_CITA_LEGACY')).strip()
+                cierres_forzados_items.append(cf_item)
+
+        cierres_forzados_summary = {
+            "total_forzados": len(cierres_forzados_items),
+            "por_retiro_profesional": cf_retiro_cnt,
+            "por_no_atencion": cf_no_atencion_cnt,
+            "forzados_auditados": cf_aud_cnt,
+            "forzados_sin_auditar": cf_sin_aud_cnt,
+            "pendientes_activos": len(detalle_pendientes)
+        }
 
 
         fechas_tree = []
@@ -2958,6 +3049,8 @@ class ETLProcessor:
             "fechas_tree": fechas_tree,
             "filter_options": filter_options,
             "detalle_pendientes": detalle_pendientes,
+            "cierres_forzados_items": cierres_forzados_items,
+            "cierres_forzados_summary": cierres_forzados_summary,
 
             "last_update_info": last_update_info,
             "demora_medicos": demora_medicos,

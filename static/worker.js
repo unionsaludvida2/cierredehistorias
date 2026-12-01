@@ -496,6 +496,49 @@ function isConfirmedPendingAudit(it) {
   return !isResolvedAuditState(stFb, it.estado_phc);
 }
 
+function getCutoffDate3MonthsAgo() {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth() - 3, now.getDate(), 0, 0, 0, 0);
+}
+
+function isFechaCitaMayorA3Meses(fechaStr) {
+  if (!fechaStr) return false;
+  const iso = parseIsoDate(fechaStr);
+  if (!iso || iso.length < 10) return false;
+  const parts = iso.split("-");
+  if (parts.length !== 3) return false;
+  const y = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  const d = parseInt(parts[2], 10);
+  if (isNaN(y) || isNaN(m) || isNaN(d)) return false;
+  const citaDate = new Date(y, m - 1, d, 0, 0, 0, 0);
+  return citaDate < getCutoffDate3MonthsAgo();
+}
+
+function getCierreForzadoEstado(item, actMap) {
+  if (!item) return null;
+  if (isResolvedAuditState(item.estado_fb, item.estado_phc)) return null;
+
+  const mapRef = actMap || userActivoMap || {};
+  const ced = String(item.cedula_profesional || item.id_profesional || "").trim();
+  const prof = String(item.profesional || item.nombre_profesional || "").trim();
+  const estMed = (ced && mapRef[ced]) || (prof && mapRef[prof]) || (prof && mapRef[toNomPropio(prof)]) || item.estado_medico || "";
+  if (estMed && estMed !== "Activo" && estMed !== "SI") {
+    return "Cierre forzado por retiro de profesional";
+  }
+
+  const stFb = String(item.estado_fb || "").trim();
+  const isAud = Boolean(stFb && stFb !== "Sin Auditar" && stFb !== "Sin Gestión");
+  const stPhc = String(item.estado_phc || "").trim().toLowerCase();
+  if (isAud && stPhc === "pendiente") {
+    const fCita = item.fecha || item.fecha_cita || "";
+    if (isFechaCitaMayorA3Meses(fCita)) {
+      return "Cierre forzado por no atención";
+    }
+  }
+  return null;
+}
+
 
 
 function getRecordIsoRange(r) {
@@ -1405,6 +1448,7 @@ function computeAvanceAuditoriasMetrics(allItemsUnfiltered, localFbStore, filter
       if (isEspecialistaRetirado(it.cargo, it.programa, it.servicio || it.cup, it.sede)) continue;
       const isEsp = isProgramaEspecialistas(it.programa);
       if (it.sede === "Especialistas" || isEsp) continue;
+      if (getCierreForzadoEstado(it, userActivoMap)) continue;
 
       if (sedeSet && !((sedeSet.has("especialistas") && (isEsp || it.sede === "Especialistas")) || sedeSet.has(it._sedeNorm))) continue;
 
@@ -1618,17 +1662,48 @@ function applyClientFiltersToData(data, filters) {
 
     });
 
+    const actMapEnrich = (data && data.filter_options && data.filter_options.user_activo_map) || userActivoMap || {};
     data._enrichedForFbVer = _fbLookupVersion;
-
-    data._activePendingItems = allItemsUnfiltered.filter(item => !isResolvedAuditState(item.estado_fb, item.estado_phc));
+    const activeList = [];
+    const dynForcedList = [];
+    for (let i = 0; i < allItemsUnfiltered.length; i++) {
+      const it = allItemsUnfiltered[i];
+      if (!it) continue;
+      if (isResolvedAuditState(it.estado_fb, it.estado_phc)) continue;
+      const cfEst = getCierreForzadoEstado(it, actMapEnrich);
+      if (cfEst) {
+        const dp = it._dp || parseDateParts(it.fecha);
+        dynForcedList.push({
+          id_cita: String(it.id_cita || ""),
+          id_cita_legacy: it.id_cita_legacy ? String(it.id_cita_legacy) : "",
+          fecha: it.fecha || "",
+          sede: it.sede || "",
+          cencos_medico: it.cencos_medico || "No asignado",
+          programa: it.programa || "",
+          profesional: it.profesional || "",
+          cedula_profesional: it.cedula_profesional || "",
+          ano: it._anoStr || (dp ? String(dp.ano) : String(it.ano || "")),
+          mes: it._mesName || (dp ? dp.mesName : ""),
+          dia: it._dia !== undefined ? it._dia : (dp ? dp.dia : 1),
+          quincena: it._is1Q === true ? "1ra Quincena" : (it._is1Q === false ? "2da Quincena" : ""),
+          estado_origen: it.estado_phc || "Confirmada",
+          estado_cierre: cfEst,
+          auditada: Boolean(it.estado_fb && it.estado_fb !== "Sin Auditar" && it.estado_fb !== "Sin Gestión")
+        });
+      } else {
+        activeList.push(it);
+      }
+    }
+    data._activePendingItems = activeList;
+    data._dynamicForcedItems = dynForcedList;
 
   }
 
 
 
-  // Excluir de los indicadores, gráficos y tablas de pendientes aquellas citas auditadas con notas de resolución/aclaración
+  // Excluir de los indicadores, gráficos y tablas de pendientes aquellas citas resueltas o con cierre forzado
 
-  const activePendingItems = data._activePendingItems || allItemsUnfiltered.filter(item => !isResolvedAuditState(item.estado_fb, item.estado_phc));
+  const activePendingItems = data._activePendingItems || allItemsUnfiltered.filter(item => !isResolvedAuditState(item.estado_fb, item.estado_phc) && !getCierreForzadoEstado(item, userActivoMap));
 
 
 
@@ -2176,6 +2251,75 @@ function applyClientFiltersToData(data, filters) {
 
   const avanceMetrics = computeAvanceAuditoriasMetrics(allItemsUnfiltered, localFeedbackStore, filters);
 
+  // Calcular resumen filtrado de historias con Cierre Forzado (ETL + cierres dinámicos en sesión)
+  const seenCfIds = new Set();
+  const combinedCf = [];
+  const pushCf = (cf) => {
+    if (!cf) return;
+    const cid = String(cf.id_cita || "").trim();
+    if (cid && seenCfIds.has(cid)) return;
+    if (cid) seenCfIds.add(cid);
+    const lfb = (cid && localFeedbackStore[cid]) || (cf.id_cita_legacy && localFeedbackStore[String(cf.id_cita_legacy)]) || null;
+    if (lfb && isResolvedAuditState(lfb.estado, lfb.estado_phc)) return;
+    combinedCf.push(cf);
+  };
+  if (Array.isArray(data.cierres_forzados_items)) {
+    for (let i = 0; i < data.cierres_forzados_items.length; i++) pushCf(data.cierres_forzados_items[i]);
+  }
+  if (Array.isArray(data._dynamicForcedItems)) {
+    for (let i = 0; i < data._dynamicForcedItems.length; i++) pushCf(data._dynamicForcedItems[i]);
+  }
+
+  let cfRetiro = 0;
+  let cfNoAtencion = 0;
+  let cfAuditados = 0;
+  let cfSinAuditar = 0;
+  for (let i = 0; i < combinedCf.length; i++) {
+    const cf = combinedCf[i];
+    if (isEspecialistaRetirado(null, cf.programa, null, cf.sede)) continue;
+    const sNorm = removeAccents(normalizeSedeName(cf.sede || ""));
+    if (sedeSet && !sedeSet.has(sNorm)) continue;
+    const cNorm = removeAccents(cf.cencos_medico || "No asignado");
+    if (cencosSet && !cencosSet.has(cNorm)) continue;
+    const pNorm = removeAccents(cf.profesional || "");
+    if (profSet && !profSet.has(pNorm)) continue;
+    const prNorm = removeAccents(sanitizeProgramaName(cf.programa || ""));
+    if (progSet && !progSet.has(prNorm)) continue;
+    if (estadoPhcSet) {
+      const eoNorm = removeAccents(cf.estado_origen || "");
+      const ecNorm = removeAccents(cf.estado_cierre || "");
+      if (!estadoPhcSet.has(eoNorm) && !estadoPhcSet.has(ecNorm)) continue;
+    }
+    const isoCf = parseIsoDate(cf.fecha || "");
+    if (hasDateRange && isoCf) {
+      if (filterDateFrom && isoCf < filterDateFrom) continue;
+      if (filterDateTo && isoCf > filterDateTo) continue;
+    }
+    const anoCf = String(cf.ano || "").trim();
+    if (anoSet && (!anoCf || !anoSet.has(anoCf))) continue;
+    const mesCf = removeAccents(String(cf.mes || "").toLowerCase().trim());
+    if (mesSet && (!mesCf || !mesSet.has(mesCf))) continue;
+    const diaCf = Number(cf.dia);
+    if (diaSet && (isNaN(diaCf) || !diaSet.has(diaCf))) continue;
+    if (quinSet) {
+      const qCf = removeAccents(String(cf.quincena || "").toLowerCase());
+      const is1Q = qCf.includes("1") || (!isNaN(diaCf) && diaCf <= 15);
+      if (!((quinSet.has("1ra quincena") && is1Q) || (quinSet.has("2da quincena") && !is1Q))) continue;
+    }
+    if (cf.estado_cierre === "Cierre forzado por retiro de profesional") cfRetiro++;
+    else if (cf.estado_cierre === "Cierre forzado por no atención") cfNoAtencion++;
+    if (cf.auditada) cfAuditados++;
+    else cfSinAuditar++;
+  }
+  const cierresForzadosSummary = {
+    total_forzados: cfRetiro + cfNoAtencion,
+    por_retiro_profesional: cfRetiro,
+    por_no_atencion: cfNoAtencion,
+    forzados_auditados: cfAuditados,
+    forzados_sin_auditar: cfSinAuditar,
+    pendientes_activos: items.length
+  };
+
 
 
   return {
@@ -2215,6 +2359,8 @@ function applyClientFiltersToData(data, filters) {
     avance_auditorias_sedes: avanceMetrics.sedes,
 
     detalle_pendientes: items,
+
+    cierres_forzados_summary: cierresForzadosSummary,
 
     demora_medicos: demoraMetrics.medicos,
 
