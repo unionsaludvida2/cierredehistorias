@@ -496,6 +496,61 @@ function isConfirmedPendingAudit(it) {
   return !isResolvedAuditState(stFb, it.estado_phc);
 }
 
+function computeDynamicAuditoresList(filterOpts, fbStore) {
+  if (!filterOpts) return [];
+  const allActive = Array.isArray(filterOpts.all_active_users) ? filterOpts.all_active_users : null;
+  const pendingMap = (filterOpts.pending_ids_by_prof && typeof filterOpts.pending_ids_by_prof === "object") ? filterOpts.pending_ids_by_prof : null;
+  const baseAuditores = Array.isArray(filterOpts.auditores) ? filterOpts.auditores : [];
+  if (!allActive || !pendingMap) {
+    return baseAuditores;
+  }
+
+  const store = fbStore || {};
+  const isEntryResolved = (entryId) => {
+    const parts = String(entryId || "").split("|");
+    for (let i = 0; i < parts.length; i++) {
+      const id = parts[i].trim();
+      if (!id) continue;
+      const lfb = store[id];
+      if (!lfb) continue;
+      if (isResolvedAuditState(lfb.estado, lfb.estado_phc)) return true;
+      const stPhc = removeAccents(String(lfb.estado_phc || "").trim().toLowerCase());
+      const stFb = String(lfb.estado || "").trim();
+      const isAud = Boolean(stFb && stFb !== "Sin Auditar" && stFb !== "Sin Gestión");
+      if (isAud && stPhc === "pendiente" && isFechaCitaMayorOIgualA2Meses(lfb.fecha_cita)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const audMap = new Map();
+  const addIfEligible = (name) => {
+    const norm = toNomPropio(name);
+    if (!norm) return;
+    const low = norm.toLowerCase();
+    if (low === "john fredy ramirez rios") {
+      audMap.set(low, norm);
+      return;
+    }
+    const pendIds = pendingMap[low];
+    if (Array.isArray(pendIds) && pendIds.length > 0) {
+      for (let i = 0; i < pendIds.length; i++) {
+        if (!isEntryResolved(pendIds[i])) {
+          return;
+        }
+      }
+    }
+    if (!audMap.has(low)) audMap.set(low, norm);
+  };
+
+  for (let i = 0; i < allActive.length; i++) addIfEligible(allActive[i]);
+  for (let i = 0; i < baseAuditores.length; i++) addIfEligible(baseAuditores[i]);
+  addIfEligible("John Fredy Ramirez Rios");
+
+  return Array.from(audMap.values()).sort();
+}
+
 function getCutoffDate2MonthsAgo() {
   const now = new Date();
   return new Date(now.getFullYear(), now.getMonth() - 2, now.getDate(), 0, 0, 0, 0);
@@ -2144,15 +2199,13 @@ function applyClientFiltersToData(data, filters) {
 
     counts: counts,
     user_cedula_map: data.filter_options ? data.filter_options.user_cedula_map : {},
-    user_activo_map: data.filter_options ? data.filter_options.user_activo_map : {}
+    user_activo_map: data.filter_options ? data.filter_options.user_activo_map : {},
+    all_active_users: data.filter_options ? data.filter_options.all_active_users : undefined,
+    pending_ids_by_prof: data.filter_options ? data.filter_options.pending_ids_by_prof : undefined
 
   };
 
-  if (data.filter_options && data.filter_options.auditores) {
-
-    dynamicFilterOptions.auditores = data.filter_options.auditores;
-
-  }
+  dynamicFilterOptions.auditores = computeDynamicAuditoresList(data.filter_options, localFeedbackStore);
 
 
 

@@ -2423,7 +2423,26 @@ class ETLProcessor:
         df_for_anos = apply_except("ano")
 
         # Profesionales con al menos una historia pendiente activa (no pueden ser auditores)
-        profs_with_pending_lower = set(to_nom_propio(str(x)).lower() for x in pend_full['NOMBRE PROFESIONAL'].dropna().unique()) if not pend_full.empty else set()
+        profs_with_pending_lower = set()
+        pending_ids_by_prof = {}
+        if not pend_full.empty and 'NOMBRE PROFESIONAL' in pend_full.columns:
+            has_id_col = 'ID_CITA' in pend_full.columns
+            has_leg_col = 'ID_CITA_LEGACY' in pend_full.columns
+            for _, pr_row in pend_full.iterrows():
+                p_val = pr_row.get('NOMBRE PROFESIONAL')
+                if pd.isna(p_val) or not str(p_val).strip():
+                    continue
+                low_p = to_nom_propio(str(p_val)).lower()
+                profs_with_pending_lower.add(low_p)
+                if low_p in all_active_users_map and has_id_col:
+                    cid_s = str(pr_row.get('ID_CITA', '')).strip()
+                    if cid_s:
+                        entry_id = cid_s
+                        if has_leg_col and pd.notna(pr_row.get('ID_CITA_LEGACY')):
+                            leg_s = str(pr_row.get('ID_CITA_LEGACY')).strip()
+                            if leg_s and leg_s != cid_s:
+                                entry_id = f"{cid_s}|{leg_s}"
+                        pending_ids_by_prof.setdefault(low_p, []).append(entry_id)
 
         # Regla de negocio: Si un empleado debe al menos una historia, NO aparecer en la lista de auditores
         auditores_dict = {}
@@ -2447,6 +2466,7 @@ class ETLProcessor:
             auditores_dict[norm_aud.lower()] = norm_aud
 
         auditores_list = sorted(list(auditores_dict.values()))
+        all_active_users_list = sorted(list(all_active_users_map.values()))
 
 
 
@@ -2462,6 +2482,8 @@ class ETLProcessor:
             "cencos_medicos": sorted([x for x in (list(apply_except("cencos_medico")['cencos_medico'].dropna().unique()) if ('cencos_medico' in apply_except("cencos_medico").columns and not apply_except("cencos_medico").empty) else list(apply_except("cencos_medico")['desccencos'].dropna().apply(clean_cencos_medico).unique()) if ('desccencos' in apply_except("cencos_medico").columns and not apply_except("cencos_medico").empty) else []) if str(x).strip() not in ['', 'nan', 'None']]),
             "estados_phc": sorted(list(df_for_estados_phc['ESTADO PHC'].dropna().unique())) if ('ESTADO PHC' in df_for_estados_phc.columns and not df_for_estados_phc.empty) else ["Asistida sin atención", "Confirmada", "En progreso", "Sin Registro"],
             "auditores": auditores_list,
+            "all_active_users": all_active_users_list,
+            "pending_ids_by_prof": pending_ids_by_prof,
             "user_cedula_map": user_cedula_map,
             "user_activo_map": user_activo_map
         }
