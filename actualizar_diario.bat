@@ -1,5 +1,8 @@
 @echo off
 chcp 65001 >nul
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+set "PYTHONUNBUFFERED=1"
 title Actualización Diaria - Seguimiento Agendaweb Cierre de Historias
 
 echo =======================================================================
@@ -21,7 +24,7 @@ echo Utilizando interprete Python: %PYTHON_EXE%
 echo.
 
 :: 2. Ejecutar script de actualizacion integral y publicacion a GitHub
-"%PYTHON_EXE%" "%~dp0actualizar_y_publicar.py" %*
+"%PYTHON_EXE%" -X utf8 "%~dp0actualizar_y_publicar.py" %*
 
 set EXIT_CODE=%ERRORLEVEL%
 echo.
@@ -30,6 +33,7 @@ if %EXIT_CODE% equ 0 (
     echo  PROCESO COMPLETADO EXITOSAMENTE [CODIGO: 0]
 ) else (
     echo  ERROR DURANTE LA EJECUCION [CODIGO: %EXIT_CODE%]
+    echo [%DATE% %TIME%] [BAT ERROR] actualizar_y_publicar.py finalizo con codigo %EXIT_CODE% >> "%~dp0registro_actualizacion.log"
 )
 echo Fecha y hora de finalizacion: %DATE% %TIME%
 echo =======================================================================

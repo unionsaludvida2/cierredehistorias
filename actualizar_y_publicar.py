@@ -23,7 +23,17 @@ import ssl
 import time
 import gzip
 import argparse
+import traceback
 from datetime import datetime
+
+# Forzar salida UTF-8 segura en consolas Windows (evita UnicodeEncodeError/UnicodeDecodeError)
+try:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 
 # Directorio raíz del proyecto
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -35,7 +45,13 @@ LOG_FILE = os.path.join(BASE_DIR, "registro_actualizacion.log")
 def log(msg):
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     formatted = f"[{timestamp}] {msg}"
-    print(formatted, flush=True)
+    try:
+        print(formatted, flush=True)
+    except Exception:
+        try:
+            print(formatted.encode("ascii", errors="replace").decode("ascii"), flush=True)
+        except Exception:
+            pass
     try:
         with open(LOG_FILE, "a", encoding="utf-8") as f_log:
             f_log.write(formatted + "\n")
@@ -46,21 +62,59 @@ def run_step_etl():
     log("=== PASO 1: EJECUTANDO ETL Y REGENERACIÓN DE CACHÉ SQL ===")
     t0 = time.time()
     
-    # Importar y ejecutar la lógica de run_real_etl
     etl_script = os.path.join(BASE_DIR, "run_real_etl.py")
     import subprocess
-    res = subprocess.run([sys.executable, etl_script], capture_output=True, text=True, encoding="utf-8")
-    
-    if res.returncode != 0:
-        log(f"[ERROR] Falló la ejecución de run_real_etl.py (código {res.returncode}):")
-        log(res.stderr[-1000:] if res.stderr else res.stdout[-1000:])
+
+    # Garantizar UTF-8 y salida sin buffering en el subproceso (crítico en Windows Task Scheduler)
+    child_env = os.environ.copy()
+    child_env["PYTHONUTF8"] = "1"
+    child_env["PYTHONIOENCODING"] = "utf-8"
+    child_env["PYTHONUNBUFFERED"] = "1"
+
+    captured_lines = []
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-X", "utf8", "-u", etl_script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=child_env,
+            cwd=BASE_DIR,
+            bufsize=1
+        )
+        if proc.stdout is not None:
+            for raw_line in proc.stdout:
+                line = raw_line.rstrip("\r\n")
+                captured_lines.append(line)
+                # Mostrar progreso en vivo en la consola para evitar ventana congelada
+                try:
+                    print(f"   [ETL] {line}", flush=True)
+                except Exception:
+                    pass
+                if any(k in line for k in (
+                    "RESULTADO FINAL",
+                    "Total filas",
+                    "Total pendientes",
+                    "Auditorías sincronizadas",
+                    "Guardado sql_cache.pkl",
+                    "ERROR CRÍTICO",
+                    "Traceback"
+                )):
+                    log("   " + line.strip())
+        returncode = proc.wait()
+    except Exception as e_sub:
+        log(f"[ERROR] Excepción lanzando run_real_etl.py: {e_sub}")
+        log(traceback.format_exc())
         return False
-    
-    # Extraer líneas clave del output
-    for line in res.stdout.splitlines():
-        if "RESULTADO FINAL" in line or "Total filas" in line or "Total pendientes" in line or "Auditorías sincronizadas" in line or "Guardado sql_cache.pkl" in line:
-            log("   " + line.strip())
-            
+
+    if returncode != 0:
+        log(f"[ERROR] Falló la ejecución de run_real_etl.py (código {returncode}):")
+        tail_txt = "\n".join(captured_lines[-30:]) if captured_lines else "(sin salida)"
+        log(tail_txt)
+        return False
+
     log(f"ETL completado exitosamente en {time.time() - t0:.2f} segundos.")
     return True
 
@@ -388,5 +442,10 @@ def main():
     sys.exit(0)
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e_fatal:
+        log(f"[ERROR FATAL] Excepción no controlada en actualizar_y_publicar.py: {e_fatal}")
+        log(traceback.format_exc())
+        sys.exit(1)
 
