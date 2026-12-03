@@ -570,6 +570,26 @@ function isFechaCitaMayorOIgualA2Meses(fechaStr) {
   return citaDate <= getCutoffDate2MonthsAgo();
 }
 
+const SERVICIOS_EPOC_INGRESO_CONTROL = new Set(["70005", "70006", "71106", "75105"]);
+
+function isEpocExcludedPending(item) {
+  if (!item) return false;
+  let isEpoc = false;
+  const srv = String(item.servicio || item.cup || "").trim();
+  if (srv && SERVICIOS_EPOC_INGRESO_CONTROL.has(srv)) {
+    isEpoc = true;
+  }
+  if (!isEpoc && item.programa) {
+    const p = removeAccents(String(item.programa)).toLowerCase().trim();
+    if (p.includes("epoc") && (p.includes("ingreso") || p.includes("control"))) {
+      isEpoc = true;
+    }
+  }
+  if (!isEpoc) return false;
+  const stPhc = removeAccents(String(item.estado_phc || "").toLowerCase().trim());
+  return stPhc === "confirmada" || stPhc === "asistida sin atencion" || stPhc === "sin registro" || stPhc === "";
+}
+
 function getCierreForzadoEstado(item, actMap) {
   if (!item) return null;
   if (isResolvedAuditState(item.estado_fb, item.estado_phc)) return null;
@@ -1504,6 +1524,7 @@ function computeAvanceAuditoriasMetrics(allItemsUnfiltered, localFbStore, filter
       if (stFb && stFb !== "Sin Auditar" && stFb !== "Sin Gestión") continue;
 
       if (isEspecialistaRetirado(it.cargo, it.programa, it.servicio || it.cup, it.sede)) continue;
+      if (isEpocExcludedPending(it)) continue;
       const isEsp = isProgramaEspecialistas(it.programa);
       if (it.sede === "Especialistas" || isEsp) continue;
       if (getCierreForzadoEstado(it, userActivoMap)) continue;
@@ -1728,6 +1749,7 @@ function applyClientFiltersToData(data, filters) {
       const it = allItemsUnfiltered[i];
       if (!it) continue;
       if (isResolvedAuditState(it.estado_fb, it.estado_phc)) continue;
+      if (isEpocExcludedPending(it)) continue;
       const cfEst = getCierreForzadoEstado(it, actMapEnrich);
       if (cfEst) {
         const dp = it._dp || parseDateParts(it.fecha);

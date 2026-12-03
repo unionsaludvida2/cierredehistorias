@@ -113,6 +113,30 @@ def is_especialista_retirado(cargo=None, programa=None, servicio=None, sede=None
             return True
     return False
 
+SERVICIOS_EPOC_INGRESO_CONTROL = {"70005", "70006", "71106", "75105"}
+
+def is_epoc_excluded_pending(programa, servicio, estado_phc):
+    """
+    Excluye de pendientes (tablas y gráficos de seguimiento) las historias de
+    ingresos y controles del programa de EPOC cuyo estado final sea 'Confirmada'
+    o 'Asistida sin atención' (NO excluye 'En progreso', NO excluye auditorías
+    realizadas, NI el universo de historias clínicas en df_totales).
+    """
+    is_epoc = False
+    if servicio is not None and pd.notna(servicio):
+        if str(servicio).strip() in SERVICIOS_EPOC_INGRESO_CONTROL:
+            is_epoc = True
+    if not is_epoc and programa is not None and pd.notna(programa):
+        p_norm = unicodedata.normalize('NFKD', str(programa)).encode('ASCII', 'ignore').decode('utf-8').lower().strip()
+        if 'epoc' in p_norm and ('ingreso' in p_norm or 'control' in p_norm):
+            is_epoc = True
+    if not is_epoc:
+        return False
+
+    st_raw = "" if (estado_phc is None or pd.isna(estado_phc)) else str(estado_phc)
+    st_norm = unicodedata.normalize('NFKD', st_raw).encode('ASCII', 'ignore').decode('utf-8').lower().strip()
+    return st_norm in ("confirmada", "asistida sin atencion", "sin registro", "")
+
 # --- MAPA DE PROGRAMAS (CÓDIGO DE SERVICIO A NOMBRE DE PROGRAMA) ---
 
 MAPA_PROGRAMAS = {
@@ -2198,6 +2222,16 @@ class ETLProcessor:
 
             if not dff.empty:
                 dff['ESTADO PHC'] = dff.apply(_resolve_audited_phc, axis=1)
+
+        # --- EXCLUSIÓN DE PENDIENTES EPOC (INGRESOS Y CONTROLES) EN ESTADO CONFIRMADA O ASISTIDA SIN ATENCIÓN ---
+        # No excluye registros en estado 'En progreso', ni auditorías ya realizadas, ni el universo clínico total.
+        if not dff.empty:
+            mask_epoc_excl = dff.apply(
+                lambda r: is_epoc_excluded_pending(r.get('PROGRAMA'), r.get('SERVICIO'), r.get('ESTADO PHC')),
+                axis=1
+            )
+            if mask_epoc_excl.any():
+                dff = dff[~mask_epoc_excl].copy()
 
         # Functor auxiliar de normalización NomPropio (Title Case)
         def to_nom_propio(text):

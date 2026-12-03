@@ -44,6 +44,12 @@ El sistema opera bajo lineamientos orientados a la oportunidad, calidad y comple
        1. Historias **AUDITADAS** con estado final post-auditoría **`Pendiente`** (*no aplica* para citas en estado `Confirmada` ni `En progreso`).
        2. Historias con estado **`Asistida sin atención`**, sin importar que hayan o no hayan tenido auditoría.
      - **`Cierre forzado por retiro de profesional`**: Aplica a **toda historia pendiente** (`En progreso`, `Confirmada`, `Asistida sin atención` o `Pendiente`) perteneciente a profesionales con estado **`Inactivo`** en `tbl_usuarios`, sin importar su estado de auditoría.
+10. **Exclusión Selectiva de Pendientes del Programa de EPOC (Ingresos y Controles)**:
+   - Debido a inconsistencias de reporte identificadas en el programa de EPOC (`Ingreso Epoc Medico` `70005`, `Control Epoc Medico` `70006`/`71106`, `Ingreso A Programa De Epoc` `75105`), se excluyen automáticamente de las tablas de seguimiento y gráficos de pendientes las historias cuyo estado permanezca en **`Confirmada`** o **`Asistida sin atención`**.
+   - **Alcance y preservación:**
+     - Se **mantienen** en seguimiento las historias de EPOC con estado **`En progreso`**.
+     - **No se excluyen** los registros de auditorías realizadas previamente sobre estas historias (permanecen íntegros en *Resultados Auditoría*, *Gestión por Auditor*, *Avance*, *Inconsistencias* e *Historias Auditadas*).
+     - **No se excluyen** del universo de citas que generan historias clínicas en los gráficos de *Históricos de Registros en Progreso*.
 
 ---
 

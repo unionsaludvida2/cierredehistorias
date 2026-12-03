@@ -78,8 +78,8 @@ if (!isLocalhost) {
 }
 
 // --- CONTROL DE VERSIÓN Y FORZADO DE ACTUALIZACIÓN ---
-const APP_SEMVER = "1.02.039";
-const APP_CURRENT_VERSION = "20261202_V01_1.02.039";
+const APP_SEMVER = "1.02.040";
+const APP_CURRENT_VERSION = "20261203_V01_1.02.040";
 const SYSTEM_VERSION = APP_CURRENT_VERSION;
 
 if (typeof Chart !== "undefined") {
@@ -831,7 +831,7 @@ function initAppWorker() {
   }
 
   try {
-    appWorker = new Worker("./static/worker.js?v=20261202_V01_1.02.039");
+    appWorker = new Worker("./static/worker.js?v=20261203_V01_1.02.040");
 
     appWorker.onmessage = function (e) {
       const msg = e.data;
@@ -1761,6 +1761,26 @@ function isFechaCitaMayorOIgualA2Meses(fechaStr) {
   const citaDate = new Date(y, m - 1, d, 0, 0, 0, 0);
   const cutoff = getCutoffDate2MonthsAgo();
   return citaDate <= cutoff;
+}
+
+const SERVICIOS_EPOC_INGRESO_CONTROL = new Set(["70005", "70006", "71106", "75105"]);
+
+function isEpocExcludedPending(item) {
+  if (!item) return false;
+  let isEpoc = false;
+  const srv = String(item.servicio || item.cup || "").trim();
+  if (srv && SERVICIOS_EPOC_INGRESO_CONTROL.has(srv)) {
+    isEpoc = true;
+  }
+  if (!isEpoc && item.programa) {
+    const p = removeAccents(String(item.programa)).toLowerCase().trim();
+    if (p.includes("epoc") && (p.includes("ingreso") || p.includes("control"))) {
+      isEpoc = true;
+    }
+  }
+  if (!isEpoc) return false;
+  const stPhc = removeAccents(String(item.estado_phc || "").toLowerCase().trim());
+  return stPhc === "confirmada" || stPhc === "asistida sin atencion" || stPhc === "sin registro" || stPhc === "";
 }
 
 function getCierreForzadoEstado(item, actMap) {
@@ -2963,6 +2983,7 @@ function computeAvanceAuditoriasMetrics(allItemsUnfiltered, localFbStore, filter
       if (stFb && stFb !== "Sin Auditar" && stFb !== "Sin Gestión") continue;
 
       if (isEspecialistaRetirado(it.cargo, it.programa, it.servicio || it.cup, it.sede)) continue;
+      if (isEpocExcludedPending(it)) continue;
       const isEsp = isProgramaEspecialistas(it.programa);
       if (it.sede === "Especialistas" || isEsp) continue;
       if (getCierreForzadoEstado(it, userActivoMap)) continue;
@@ -3080,6 +3101,7 @@ function applyClientFiltersToData(data, filters) {
       const it = allItemsUnfiltered[i];
       if (!it) continue;
       if (isResolvedAuditState(it.estado_fb, it.estado_phc)) continue;
+      if (isEpocExcludedPending(it)) continue;
       const cfEst = getCierreForzadoEstado(it, actMapEnrich);
       if (cfEst) {
         const dp = it._dp || parseDateParts(it.fecha);
@@ -9454,6 +9476,7 @@ function getInconsistenciasByPrograma(detalle, filteredFb) {
   (detalle || []).forEach(item => {
     if (!item) return;
     if (isEspecialistaRetirado(item.cargo, item.programa, item.servicio || item.cup, item.sede)) return;
+    if (isEpocExcludedPending(item)) return;
     if (isProgramaEspecialistas(item.programa) || String(item.sede).toLowerCase() === "especialistas") return;
     const cid = String(item.id_cita || "");
     const leg = item.id_cita_legacy ? String(item.id_cita_legacy) : "";
@@ -9526,6 +9549,7 @@ function renderChartInconsistenciasProgramas(detalle, filteredFb, cachedProgs) {
   (detalle || []).forEach(it => {
     if (!it) return;
     if (isEspecialistaRetirado(it.cargo, it.programa, it.servicio || it.cup, it.sede)) return;
+    if (isEpocExcludedPending(it)) return;
     if (isProgramaEspecialistas(it.programa) || String(it.sede).toLowerCase() === "especialistas") return;
     const cid = String(it.id_cita || "");
     if (!localFeedbackStore[cid] && !auditedIds.has(cid)) unauditedTotal++;
