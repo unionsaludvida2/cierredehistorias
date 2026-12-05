@@ -78,8 +78,8 @@ if (!isLocalhost) {
 }
 
 // --- CONTROL DE VERSIÓN Y FORZADO DE ACTUALIZACIÓN ---
-const APP_SEMVER = "1.02.043";
-const APP_CURRENT_VERSION = "20261204_V01_1.02.043";
+const APP_SEMVER = "1.02.044";
+const APP_CURRENT_VERSION = "20261205_V01_1.02.044";
 const SYSTEM_VERSION = APP_CURRENT_VERSION;
 
 if (typeof Chart !== "undefined") {
@@ -831,7 +831,7 @@ function initAppWorker() {
   }
 
   try {
-    appWorker = new Worker("./static/worker.js?v=20261204_V01_1.02.043");
+    appWorker = new Worker("./static/worker.js?v=20261205_V01_1.02.044");
 
     appWorker.onmessage = function (e) {
       const msg = e.data;
