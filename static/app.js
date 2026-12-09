@@ -78,8 +78,8 @@ if (!isLocalhost) {
 }
 
 // --- CONTROL DE VERSIÓN Y FORZADO DE ACTUALIZACIÓN ---
-const APP_SEMVER = "1.02.046";
-const APP_CURRENT_VERSION = "20261208_V01_1.02.046";
+const APP_SEMVER = "1.02.047";
+const APP_CURRENT_VERSION = "20261209_V01_1.02.047";
 const SYSTEM_VERSION = APP_CURRENT_VERSION;
 
 if (typeof Chart !== "undefined") {
@@ -831,7 +831,7 @@ function initAppWorker() {
   }
 
   try {
-    appWorker = new Worker("./static/worker.js?v=20261208_V01_1.02.046");
+    appWorker = new Worker("./static/worker.js?v=20261209_V01_1.02.047");
 
     appWorker.onmessage = function (e) {
       const msg = e.data;
@@ -913,7 +913,7 @@ function initApp() {
     }
   }
 
-  // Sincronizar inputs con rango de fechas por defecto (últimos 2 meses: mes pasado a hoy)
+  // Sincronizar inputs con rango de fechas por defecto (últimos 3 meses calendario a hoy)
   const defaultInitRange = computeDefaultDateRange();
   if (!currentFilters.dateFrom) currentFilters.dateFrom = defaultInitRange.dateFrom;
   if (!currentFilters.dateTo) currentFilters.dateTo = defaultInitRange.dateTo;
@@ -1017,24 +1017,24 @@ function parseIsoDate(fechaStr) {
   return `${y}-${m}-${d}`;
 }
 
-// Determina por defecto el rango de fechas de los últimos dos meses naturales:
-// desde el inicio del mes pasado hasta la fecha actual (hoy)
+// Determina por defecto el rango de fechas de los últimos 3 meses calendario:
+// desde el 1er día de hace 2 meses hasta la fecha actual (ej. para 09/12/2026 -> 01/10/2026 a 09/12/2026)
 function computeDefaultDateRange(data) {
   const now = new Date();
   const curY = now.getFullYear();
-  const curM = now.getMonth(); // 0 = Ene, 10 = Nov
+  const curM = now.getMonth(); // 0 = Ene, 11 = Dic
   const curD = now.getDate();
 
-  // Fecha 'Hasta': fecha actual del sistema en formato ISO YYYY-MM-DD (ej. 2026-11-03)
+  // Fecha 'Hasta': fecha actual del sistema en formato ISO YYYY-MM-DD (ej. 2026-12-09)
   const curMStr = String(curM + 1).padStart(2, '0');
   const curDStr = String(curD).padStart(2, '0');
   const dateTo = `${curY}-${curMStr}-${curDStr}`;
 
-  // Fecha 'Desde': inicio del mes pasado (1er día del mes anterior, ej. 2026-10-01)
-  const prevMonthDate = new Date(curY, curM - 1, 1);
-  const prevY = prevMonthDate.getFullYear();
-  const prevMStr = String(prevMonthDate.getMonth() + 1).padStart(2, '0');
-  const dateFrom = `${prevY}-${prevMStr}-01`;
+  // Fecha 'Desde': 1er día de hace 2 meses calendario (últimos 3 meses calendario, ej. 2026-10-01)
+  const startWindowDate = new Date(curY, curM - 2, 1);
+  const startY = startWindowDate.getFullYear();
+  const startMStr = String(startWindowDate.getMonth() + 1).padStart(2, '0');
+  const dateFrom = `${startY}-${startMStr}-01`;
 
   return { dateFrom, dateTo };
 }
@@ -1327,7 +1327,7 @@ function applyDatePreset(presetKey) {
   const maxYear = parseInt(partsMax[0], 10) || activeY;
   const maxMonth = parseInt(partsMax[1], 10) || activeM;
 
-  if (presetKey === "last_two_months" || presetKey === "default_two_months") {
+  if (presetKey === "last_three_months" || presetKey === "default_three_months" || presetKey === "last_two_months" || presetKey === "default_two_months") {
     const range = computeDefaultDateRange(rawDashboardData);
     currentFilters.ano = [];
     currentFilters.mes = [];

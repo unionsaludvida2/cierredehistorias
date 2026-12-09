@@ -2352,15 +2352,20 @@ class ETLProcessor:
         elif not dff.empty and 'FECHA DE ATENCION' in dff.columns:
             max_date_global = dff['FECHA DE ATENCION'].max()
 
+        def _compute_first_of_3m_window(ref_max_date):
+            now_norm = pd.Timestamp.now().normalize()
+            if ref_max_date is not None and pd.notna(ref_max_date):
+                ref_dt = max(now_norm, pd.Timestamp(ref_max_date).normalize())
+            else:
+                ref_dt = now_norm
+            return ref_dt.replace(day=1) - pd.DateOffset(months=2)
+
         def _apply_common_filters(df_target, flt):
             if not flt or df_target.empty:
                 return df_target
             p_val = flt.get("periodo", "ultimo_mes")
-            if p_val in ("ultimo_mes", "fechas_previas") and max_date_global is not None and pd.notna(max_date_global):
-                if max_date_global.month == 1:
-                    first_of_window = max_date_global.replace(year=max_date_global.year - 1, month=12, day=1)
-                else:
-                    first_of_window = max_date_global.replace(month=max_date_global.month - 1, day=1)
+            if p_val in ("ultimo_mes", "fechas_previas"):
+                first_of_window = _compute_first_of_3m_window(max_date_global)
                 if p_val == "ultimo_mes":
                     df_target = df_target[df_target['FECHA DE ATENCION'] >= first_of_window]
                 else:
@@ -2408,11 +2413,8 @@ class ETLProcessor:
                 return df_sub
 
             p_v = filters.get("periodo", "ultimo_mes")
-            if exc_key != "periodo" and max_date_global is not None and pd.notna(max_date_global):
-                if max_date_global.month == 1:
-                    first_of_window = max_date_global.replace(year=max_date_global.year - 1, month=12, day=1)
-                else:
-                    first_of_window = max_date_global.replace(month=max_date_global.month - 1, day=1)
+            if exc_key != "periodo":
+                first_of_window = _compute_first_of_3m_window(max_date_global)
                 if p_v == "ultimo_mes":
                     df_sub = df_sub[df_sub['FECHA DE ATENCION'] >= first_of_window]
                 elif p_v == "fechas_previas":
@@ -2867,19 +2869,25 @@ class ETLProcessor:
         }
 
         # --- CÁLCULO DE DEMORAS EN EL CIERRE DE ATENCIONES (PENDIENTES VS TOTALES) ---
-        latest_month_name = "noviembre"
-        recent_month_names = ["octubre", "noviembre"]
+        # Ventana por defecto: últimos 3 meses calendario (mes actual y 2 meses anteriores)
+        ref_m_dt = pd.Timestamp.now().normalize()
         pend_pack_df = cache_pack.get("pendientes", pd.DataFrame()) if isinstance(cache_pack, dict) else None
         if isinstance(pend_pack_df, pd.DataFrame) and not pend_pack_df.empty and 'FECHA DE ATENCION' in pend_pack_df.columns:
             try:
                 max_dt_val = pend_pack_df['FECHA DE ATENCION'].max()
-                if pd.notna(max_dt_val) and hasattr(max_dt_val, 'month'):
-                    latest_month_name = MESES_ES.get(max_dt_val.month, "noviembre")
-                    prev_m_num = 12 if max_dt_val.month == 1 else (max_dt_val.month - 1)
-                    prev_month_name = MESES_ES.get(prev_m_num, "octubre")
-                    recent_month_names = [latest_month_name.lower(), prev_month_name.lower()]
+                if pd.notna(max_dt_val):
+                    ref_m_dt = max(ref_m_dt, pd.Timestamp(max_dt_val).normalize())
             except Exception:
                 pass
+        m0 = ref_m_dt.replace(day=1)
+        m1 = m0 - pd.DateOffset(months=1)
+        m2 = m0 - pd.DateOffset(months=2)
+        latest_month_name = MESES_ES.get(m0.month, "diciembre")
+        recent_month_names = [
+            MESES_ES.get(m0.month, "diciembre").lower(),
+            MESES_ES.get(m1.month, "noviembre").lower(),
+            MESES_ES.get(m2.month, "octubre").lower()
+        ]
 
         # --- CÁLCULO DE DEMORAS EN EL CIERRE DE ATENCIONES (PENDIENTES VS TOTALES) ---
         p_demora = filters.get("periodo", "ultimo_mes") if filters else "ultimo_mes"
