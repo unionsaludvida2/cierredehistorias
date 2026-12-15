@@ -883,12 +883,12 @@ MESES_ES = {
     7: "julio", 8: "agosto", 9: "septiembre", 10: "octubre", 11: "noviembre", 12: "diciembre"
 }
 
-def filter_novedades_medicas(df_pendientes, df_novedades=None):
+def filter_novedades_medicas(df_pendientes, df_novedades=None, audited_ids=None):
     """
-    Cruza las historias pendientes con las novedades médicas de BDAGENDAS.dbo.tbl_agendasmed
-    donde asistio = 'N' y anulado = 'N', y retira aquellas historias que coinciden en
-    médico, fecha y rango horario de ausencia (hiniausencia <= dt_cita <= hfinausencia).
-    Se excluyen de este retiro las historias con estado 'En progreso' (conforme a la regla de negocio).
+    Cruza las historias pendientes NO AUDITADAS con las novedades médicas de BDAGENDAS.dbo.tbl_agendasmed
+    donde asistio IN ('N', 'P') (ausencia total o parcial) y anulado = 'N', y retira aquellas historias
+    que coinciden exactamente en médico, fecha y rango horario de ausencia (hiniausencia <= dt_cita <= hfinausencia).
+    Se excluyen de este retiro las historias ya auditadas y las historias con estado 'En progreso'.
     """
     if df_pendientes is None or df_pendientes.empty:
         return df_pendientes
@@ -911,9 +911,10 @@ def filter_novedades_medicas(df_pendientes, df_novedades=None):
                     CAST(fechaagenda AS date) as fechaagenda,
                     ISNULL(hiniausencia, hini) as hiniausencia,
                     ISNULL(hfinausencia, hfin) as hfinausencia,
+                    asistio,
                     motivo
                 FROM BDAGENDAS.dbo.tbl_agendasmed WITH (NOLOCK)
-                WHERE asistio = 'N' 
+                WHERE asistio IN ('N', 'P')
                   AND anulado = 'N'
                   AND (hiniausencia IS NOT NULL OR hini IS NOT NULL)
                   AND fechaagenda >= '2026-01-01'
@@ -931,14 +932,42 @@ def filter_novedades_medicas(df_pendientes, df_novedades=None):
     if df_novedades is None or df_novedades.empty:
         return df_pendientes
 
+    # Cargar IDs ya auditados desde feedback_store.json para NO tocar historias que ya tienen auditoría
+    if audited_ids is None:
+        audited_ids = set()
+        try:
+            fb_path = "feedback_store.json"
+            if os.path.exists(fb_path):
+                with open(fb_path, "r", encoding="utf-8") as f_fb:
+                    fb_raw = json.load(f_fb)
+                if isinstance(fb_raw, dict):
+                    for k_fb, v_fb in fb_raw.items():
+                        if not isinstance(v_fb, dict):
+                            continue
+                        st_v = str(v_fb.get("estado", "") or "").strip()
+                        if st_v and st_v not in ("Sin Auditar", "Sin Gestión"):
+                            audited_ids.add(str(k_fb).strip())
+                            if v_fb.get("id_cita"):
+                                audited_ids.add(str(v_fb.get("id_cita")).strip())
+                            if v_fb.get("orden_phc"):
+                                audited_ids.add(str(v_fb.get("orden_phc")).strip())
+        except Exception:
+            pass
+
     st_col = 'ESTADO PHC' if 'ESTADO PHC' in df_pendientes.columns else None
     if st_col:
         is_progreso = df_pendientes[st_col].astype(str).str.strip().str.lower() == 'en progreso'
     else:
         is_progreso = pd.Series(False, index=df_pendientes.index)
 
-    # Solo evaluar las que NO están en progreso (Confirmada, Asistida sin atención)
-    cand_mask = ~is_progreso
+    is_audited = pd.Series(False, index=df_pendientes.index)
+    if audited_ids:
+        for id_col in ('ID_CITA', 'ID_CITA_LEGACY', 'Orden'):
+            if id_col in df_pendientes.columns:
+                is_audited = is_audited | df_pendientes[id_col].astype(str).str.strip().isin(audited_ids)
+
+    # Solo evaluar historias NO AUDITADAS que NO están en progreso (Confirmada, Asistida sin atención)
+    cand_mask = (~is_progreso) & (~is_audited)
     if not cand_mask.any():
         return df_pendientes
 
@@ -959,11 +988,20 @@ def filter_novedades_medicas(df_pendientes, df_novedades=None):
     df_cand['_fecha_solo'] = df_cand['_dt_cita'].dt.date
 
     df_nov = df_novedades.copy()
-    df_nov['identificacion'] = df_nov['identificacion'].astype(str).str.strip()
+    df_nov['identificacion'] = df_nov['identificacion'].astype(str).str.split('.').str[0].str.strip()
     if not pd.api.types.is_datetime64_any_dtype(df_nov['hiniausencia']):
         df_nov['hiniausencia'] = pd.to_datetime(df_nov['hiniausencia'], errors='coerce')
     if not pd.api.types.is_datetime64_any_dtype(df_nov['hfinausencia']):
         df_nov['hfinausencia'] = pd.to_datetime(df_nov['hfinausencia'], errors='coerce')
+
+    # Alinear fecha si hiniausencia/hfinausencia trae fecha base < 2020 (solo hora)
+    for dt_col in ('hiniausencia', 'hfinausencia'):
+        mask_fix = df_nov[dt_col].notna() & (df_nov[dt_col].dt.year < 2020)
+        if mask_fix.any():
+            df_nov.loc[mask_fix, dt_col] = pd.to_datetime(
+                df_nov.loc[mask_fix, 'fechaagenda'].astype(str) + ' ' + df_nov.loc[mask_fix, dt_col].dt.strftime('%H:%M:%S'),
+                errors='coerce'
+            )
 
     merged = pd.merge(
         df_cand[['_dt_cita', '_cedula_clean', '_fecha_solo']].reset_index(),
@@ -985,7 +1023,7 @@ def filter_novedades_medicas(df_pendientes, df_novedades=None):
         return df_pendientes
 
     indices_a_retirar = set(match_nov['index'])
-    print(f"[ETL Novedades Médicas] Se retiran {len(indices_a_retirar):,} citas asociadas a novedades médicas (asistio=N, anulado=N).")
+    print(f"[ETL Novedades Médicas] Se retiran {len(indices_a_retirar):,} citas no auditadas asociadas a novedades médicas (asistio IN (N, P), anulado=N).")
 
     df_filtrado = df_pendientes.drop(index=list(indices_a_retirar)).copy()
     return df_filtrado

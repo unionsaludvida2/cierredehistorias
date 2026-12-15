@@ -662,7 +662,7 @@ else:
     df_totals_all = pd.DataFrame()
 
 # Actualizar novedades médicas desde BDAGENDAS.dbo.tbl_agendasmed
-print("--> Consultando novedades médicas en BDAGENDAS.dbo.tbl_agendasmed (asistio = 'N', anulado = 'N')...")
+print("--> Consultando novedades médicas en BDAGENDAS.dbo.tbl_agendasmed (asistio IN ('N', 'P'), anulado = 'N')...")
 try:
     conn_agendas = connect_db("db_agendaweb")
     q_nov = """
@@ -671,9 +671,10 @@ try:
         CAST(fechaagenda AS date) as fechaagenda,
         ISNULL(hiniausencia, hini) as hiniausencia,
         ISNULL(hfinausencia, hfin) as hfinausencia,
+        asistio,
         motivo
     FROM BDAGENDAS.dbo.tbl_agendasmed WITH (NOLOCK)
-    WHERE asistio = 'N' 
+    WHERE asistio IN ('N', 'P')
       AND anulado = 'N'
       AND (hiniausencia IS NOT NULL OR hini IS NOT NULL)
       AND fechaagenda >= '2026-01-01'

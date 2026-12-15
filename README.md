@@ -50,6 +50,9 @@ El sistema opera bajo lineamientos orientados a la oportunidad, calidad y comple
      - Se **mantienen** en seguimiento las historias de EPOC con estado **`En progreso`**.
      - **No se excluyen** los registros de auditorías realizadas previamente sobre estas historias (permanecen íntegros en *Resultados Auditoría*, *Gestión por Auditor*, *Avance*, *Inconsistencias* e *Historias Auditadas*).
      - **No se excluyen** del universo de citas que generan historias clínicas en los gráficos de *Históricos de Registros en Progreso*.
+11. **Depuración Automática por Novedades Médicas (`BDAGENDAS.dbo.tbl_agendasmed`)**:
+   - En cada ejecución ETL se cruzan las historias pendientes **no auditadas** en estado **`Confirmada`** o **`Asistida sin atención`** (excluyendo estrictamente las historias en estado **`En progreso`** y las ya auditadas) contra las novedades médicas vigentes en `BDAGENDAS.dbo.tbl_agendasmed` con `asistio IN ('N', 'P')` (ausencia de jornada completa o parcial) y `anulado = 'N'`.
+   - Toda historia cuya cédula del profesional, fecha y hora de cita coincidan exactamente dentro del intervalo de ausencia (`hiniausencia <= hora_cita <= hfinausencia`) se retira automáticamente de los listados de pendientes.
 
 ---
 
