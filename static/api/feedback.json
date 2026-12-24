@@ -277105,5 +277105,26 @@
     "nombre_profesional": "Carolina Rios Arenas",
     "synced": true,
     "historial": []
+  },
+  "977237587": {
+    "id_cita": "977237587",
+    "estado_phc": "Finalizada",
+    "estado": "Historia ya cerrada en PHC",
+    "nota_aclaratoria": "Historia ya cerrada en PHC",
+    "observacion": "",
+    "auditor": "Daniela Perez Madera",
+    "cedula_auditor": "4373",
+    "fecha_gestion": "2026-12-24 08:47:49",
+    "ip_equipo": "Web App (GitHub Pages)",
+    "usuario_pc": "Usuario Web",
+    "nombre_equipo": "Navegador Web",
+    "sede": "CIAMI Monteria",
+    "fecha_cita": "2026-12-17",
+    "hora_cita": "10:00:00",
+    "programa": "Control CPR",
+    "id_profesional": "1067286949",
+    "nombre_profesional": "Gladis Elena Martinez Marquez",
+    "synced": true,
+    "historial": []
   }
 }
