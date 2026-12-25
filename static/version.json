@@ -1,6 +1,6 @@
 {
-  "version": "20261224_V01_1.02.059",
-  "semver": "1.02.059",
-  "updated_at": "2026-12-24T09:06:10.117126",
-  "message": "v1.02.059: Actualización de caché SQL (30,106 filas) y 12,693 auditorías (2026-12-24)"
+  "version": "20261225_V01_1.02.060",
+  "semver": "1.02.060",
+  "updated_at": "2026-12-25T12:08:12.343650",
+  "message": "v1.02.060: Actualización de caché SQL (30,184 filas) y 12,698 auditorías (2026-12-25)"
 }
